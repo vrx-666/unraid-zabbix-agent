@@ -125,7 +125,8 @@ case "$1" in
     /usr/local/sbin/zabbix_agentd -c "$CONF" && echo "zabbix_agentd started"
     ;;
   stop)
-    pkill -x zabbix_agentd && echo "zabbix_agentd stopped"
+    # wait for the exit: "restart" must not find the old agent still running
+    pkill -x zabbix_agentd && for i in $(seq 50); do pgrep -x zabbix_agentd >/dev/null || break; sleep 0.2; done && echo "zabbix_agentd stopped"
     ;;
   restart)
     "$0" stop; sleep 1; "$0" start
