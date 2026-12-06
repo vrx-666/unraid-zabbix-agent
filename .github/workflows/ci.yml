@@ -24,9 +24,13 @@ permissions:
 jobs:
   keys:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: ["7.0", "8.0"]
     steps:
       - uses: actions/checkout@v4
-      - run: ./test.sh
+      - run: ./test.sh "${{ matrix.agent }}"
 
   versions:
     runs-on: ubuntu-latest

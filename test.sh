@@ -2,30 +2,34 @@
 # Check the plugin without Unraid: the agent download matches its SHA256, the config passes
 # "zabbix_agentd -T", every key of the "Linux by Zabbix agent" template is allowed and
 # everything dangerous is denied. Needs docker and python3.
+# Usage: ./test.sh [7.0|8.0]      Agent line to test (default 7.0), checked against its own Linux template.
 set -euo pipefail
 cd "$(dirname "$0")"
+LINE=${1:-7.0}
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 
-# Files and download from the .plg (entities resolved by the XML parser).
+# Files and agent versions from the .plg (entities resolved by the XML parser).
 python3 -I - zabbix-agent.plg "$W" <<'EOF'
 import sys, os, xml.etree.ElementTree as ET
 plg, out = sys.argv[1], sys.argv[2]
 for f in ET.parse(plg).getroot().iter("FILE"):
     name = f.get("Name", "")
-    if f.find("URL") is not None:
-        open(f"{out}/download", "w").write(f"{f.find('URL').text.strip()} {f.find('SHA256').text.strip()}\n")
+    if name.endswith("/agents"):
+        open(f"{out}/agents", "w").write(f.find("INLINE").text.strip() + "\n")
     elif name.startswith("/etc/zabbix/"):
         os.makedirs(f"{out}/etc/zabbix", exist_ok=True)
         open(out + name, "w").write(f.find("INLINE").text.lstrip())
 EOF
-read -r URL SHA < "$W/download"
+read -r _ VER SHA < <(grep "^$LINE " "$W/agents") || { echo "Agent line $LINE not in the plugin" >&2; exit 1; }
+URL=https://cdn.zabbix.com/zabbix/binaries/stable/$LINE/$VER/zabbix_agent-$VER-linux-3.0-amd64-static.tar.gz
+echo "Agent $VER"
 curl -fsSL --retry 3 -o "$W/agent.tar.gz" "$URL"
 echo "$SHA  $W/agent.tar.gz" | sha256sum -c
 tar -xzf "$W/agent.tar.gz" -C "$W" ./sbin/zabbix_agentd ./bin/zabbix_get
 
 # Template keys, with discovery macros replaced by real names inside the container.
-curl -fsSL --retry 3 https://raw.githubusercontent.com/zabbix/zabbix/release/7.0/templates/os/linux/template_os_linux.yaml \
+curl -fsSL --retry 3 https://raw.githubusercontent.com/zabbix/zabbix/release/$LINE/templates/os/linux/template_os_linux.yaml \
   | sed -nE "s/^ +key: '?([^']*)'?$/\1/p" | grep -v '^zabbix\[' \
   | sed -e 's/{#IFNAME}/lo/g' -e 's/{#DEVNAME}/loop0/g' -e 's/{#FSNAME}/\//g' | sort -u > "$W/allowed"
 [ "$(wc -l < "$W/allowed")" -gt 50 ] || { echo "Template keys not found" >&2; exit 1; }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Check the plugin on a given Unraid release, without Unraid: unpack the release's root
 # filesystem and, in a chroot, install the .plg with Unraid's own plugin manager, query the
-# agent, run the settings page's save.php under Unraid's PHP and remove the plugin.
+# agent, run the settings page's save.php under Unraid's PHP (switching to agent 8.0 and back) and remove the plugin.
 # Not covered: the real emhttpd state files (faked below) and the page in a browser.
 # Usage: ./test-unraid.sh <unraid-version>      Needs docker (privileged, for /proc), jq, python3.
 set -euo pipefail
@@ -121,7 +121,29 @@ EOF
   [ "$(run pgrep -x zabbix_agentd | head -1)" != "$pid" ] || fail "agent not restarted"
   ok "save.php writes and restarts"
 
-  # 4. Remove: binaries gone, settings kept.
+  # 4. Agent version: switch to 8.0 (download, SHA256, restart), a rejected switch keeps 7.0, back to 7.0.
+  [ "$(get agent.version)" = "$(grep "^7.0 " $P/agents | cut -d" " -f2)" ] || fail "default agent is not 7.0: $(get agent.version)"
+  [ ! -f /r/boot/config/plugins/zabbix-agent/agent.cfg ] || fail "agent.cfg written without a switch"
+  [ -n "$(save "{\"Server\":\"127.0.0.1\",\"AgentVersion\":\"6.0\",\"extra\":\"\"}")" ] || fail "save.php accepted an unknown agent version"
+  [ -n "$(save "{\"Server\":\"127.0.0.1\",\"AgentVersion\":\"8.0\",\"extra\":\"NoSuchOption=1\"}")" ] || fail "save.php accepted a bad option with 8.0"
+  [ ! -f /r/boot/config/plugins/zabbix-agent/agent.cfg ] || fail "agent.cfg written for a rejected switch"
+  run /usr/local/sbin/zabbix_agentd -V | grep -q " 7\.0\." || fail "rejected switch did not put agent 7.0 back"
+  for v in 8.0 7.0; do
+    want=$(grep "^$v " $P/agents | cut -d" " -f2)
+    msg=$(save "{\"Server\":\"127.0.0.1\",\"Hostname\":\"ci-test\",\"AgentVersion\":\"$v\",\"extra\":\"\"}")
+    [ -z "$msg" ] || fail "save.php agent $v: $msg"
+    for i in $(seq 20); do [ "$(get agent.version 2>/dev/null)" = "$want" ] && break; sleep 0.5; done
+    [ "$(get agent.version)" = "$want" ] || fail "agent $want not running after the switch: $(get agent.version)"
+    grep -qx "AGENT=\"$v\"" /r/boot/config/plugins/zabbix-agent/agent.cfg || fail "agent.cfg not written for $v"
+    ok "switch to agent $want"
+  done
+  # A boot reinstalls the plugin: it must install the chosen agent (8.0) from the flash drive.
+  save "{\"Server\":\"127.0.0.1\",\"AgentVersion\":\"8.0\",\"extra\":\"\"}" >/dev/null
+  run /usr/local/emhttp/plugins/zabbix-agent/scripts/install >/dev/null || fail "install script with agent.cfg = 8.0"
+  run /usr/local/sbin/zabbix_agentd -V | grep -q " 8\.0\." || fail "install script did not keep agent 8.0"
+  ok "install script follows agent.cfg"
+
+  # 5. Remove: binaries gone, settings kept.
   run /usr/local/sbin/plugin remove zabbix-agent.plg >/dev/null 2>&1 || true
   [ ! -e /r/usr/local/sbin/zabbix_agentd ] || fail "binary left after remove"
   ! run pgrep -x zabbix_agentd >/dev/null || fail "agent still running after remove"

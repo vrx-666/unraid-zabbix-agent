@@ -1,7 +1,7 @@
 name: Agent update
 
-# Daily: if cdn.zabbix.com has a newer 7.0.x static agent than the plugin, open a PR that
-# bumps it (version + SHA256). CI on a PR opened by the bot waits for "Approve and run" in the
+# Daily: if cdn.zabbix.com has a newer 7.0.x or 8.0.x static agent than the plugin, open a PR that
+# bumps it (version + SHA256), one per agent line. CI on a PR opened by the bot waits for "Approve and run" in the
 # PR, then shows as normal checks. Merging the PR releases the plugin (release.yml).
 # Fails (red run, GitHub mails) when no agent can be found at all: a silent watcher looks
 # exactly like "nothing new".
@@ -24,55 +24,61 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ github.ref_name }}
         run: |
-          CDN=https://cdn.zabbix.com/zabbix/binaries/stable/7.0
           tarball() { echo "zabbix_agent-$1-linux-3.0-amd64-static.tar.gz"; }
-          cur=$(sed -nE 's/^<!ENTITY zbxver +"([^"]+)">.*/\1/p' zabbix-agent.plg)
-          [ -n "$cur" ] || { echo "::error::zbxver not found in zabbix-agent.plg"; exit 1; }
+          # Agent lines the plugin offers: "line version-entity sha256-entity" in zabbix-agent.plg.
+          LINES="7.0 zbxver sha256
+          8.0 zbxver8 sha256_8"
+          top=$(sed -nE 's/^<!ENTITY zbxver8 +"([^"]+)">.*/\1/p' zabbix-agent.plg)
+          [ -n "$top" ] || { echo "::error::zbxver8 not found in zabbix-agent.plg"; exit 1; }
 
-          # A new LTS line (8.0, 9.0, ...): one issue, so the plugin can be prepared for it. Never switched
-          # here: an agent must not be newer than the server, and 8.0 needs its own key whitelist and tests.
+          # A new LTS line (9.0, ...): one issue, so the plugin can be prepared for it. Never added
+          # here: it needs its own key whitelist and tests.
           lines=$(curl -fsSL https://cdn.zabbix.com/zabbix/binaries/stable/ | grep -oE 'href="[0-9]+\.0/"' | grep -oE '[0-9]+\.0') ||
             { echo "::error::No LTS lines found at cdn.zabbix.com/zabbix/binaries/stable/ (page format changed?)"; exit 1; }
           for lts in $lines; do
-            [ "${lts%%.*}" -gt "${cur%%.*}" ] || continue
+            [ "${lts%%.*}" -gt "${top%%.*}" ] || continue
             title="Zabbix $lts LTS is out: prepare the plugin"
             # list first, then grep: "gh | grep -q" under pipefail fails at random (SIGPIPE) -> duplicate issue
             titles=$(gh issue list --state all --limit 200 --json title --jq '.[].title')
             if ! grep -Fxq "$title" <<< "$titles"; then
               gh issue create --assignee vrx-666 --title "$title" --body "Zabbix published the $lts LTS line: https://cdn.zabbix.com/zabbix/binaries/stable/$lts/
 
-          The plugin stays on agent ${cur%.*} (an agent newer than the server does not work). To prepare a $lts version:
-          key whitelist from the $lts Linux template, \`./test.sh\` and a test against a $lts server, then decide when to switch."
+          The plugin offers agents 7.0 and ${top%.*}. To add $lts as a choice: key whitelist from the $lts Linux template,
+          \`./test.sh $lts\` and a test against a $lts server."
               echo "Opened issue: $title"
             fi
           done
 
-          # Newest 7.0.N whose static agent is already there (a directory can appear before its files).
-          new=""
-          for v in $(curl -fsSL "$CDN/" | grep -oE 'href="7\.0\.[0-9]+/"' | grep -oE '7\.0\.[0-9]+' | sort -uVr); do
-            if curl -fsSIo /dev/null "$CDN/$v/$(tarball "$v")"; then new=$v; break; fi
-          done
-          [ -n "$new" ] || { echo "::error::No 7.0.x static agent found at $CDN/ (page format changed?)"; exit 1; }
-          echo "Plugin: $cur, newest on CDN: $new"
-          [ "$new" != "$cur" ] || exit 0
-          [ "$(printf '%s\n' "$cur" "$new" | sort -V | tail -1)" = "$new" ] ||
-            { echo "::error::CDN newest $new is older than the plugin's $cur"; exit 1; }
-
-          branch=agent-$new
-          if [ -n "$(gh pr list --head "$branch" --state all --json number --jq '.[].number')" ]; then
-            echo "PR for $branch already exists (open, merged or rejected), nothing to do"; exit 0
-          fi
-          curl -fsSL --retry 3 -o /tmp/agent.tgz "$CDN/$new/$(tarball "$new")"
-          sha=$(sha256sum /tmp/agent.tgz | cut -d' ' -f1)
-          sed -i -E -e "s/^(<!ENTITY zbxver +\")[^\"]+/\1$new/" -e "s/^(<!ENTITY sha256 +\")[^\"]+/\1$sha/" zabbix-agent.plg
-          git diff --stat
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
-          git commit -qam "Zabbix agent $new"
-          git push -qf origin "$branch"   # bot-owned branch: a run that failed before the PR left it behind
-          gh pr create --base "$BASE" --head "$branch" --reviewer vrx-666 --title "Zabbix agent $new" --body "$(cat <<EOF
+          while read -r -u 3 line vent sent; do
+            CDN=https://cdn.zabbix.com/zabbix/binaries/stable/$line
+            cur=$(sed -nE "s/^<!ENTITY $vent +\"([^\"]+)\">.*/\\1/p" zabbix-agent.plg)
+            [ -n "$cur" ] || { echo "::error::$vent not found in zabbix-agent.plg"; exit 1; }
+
+            # Newest $line.N whose static agent is already there (a directory can appear before its files).
+            new=""
+            for v in $(curl -fsSL "$CDN/" | grep -oE "href=\"${line//./\\.}\\.[0-9]+/\"" | grep -oE "${line//./\\.}\\.[0-9]+" | sort -uVr); do
+              if curl -fsSIo /dev/null "$CDN/$v/$(tarball "$v")"; then new=$v; break; fi
+            done
+            [ -n "$new" ] || { echo "::error::No $line.x static agent found at $CDN/ (page format changed?)"; exit 1; }
+            echo "Agent $line: plugin $cur, newest on CDN $new"
+            [ "$new" != "$cur" ] || continue
+            [ "$(printf '%s\n' "$cur" "$new" | sort -V | tail -1)" = "$new" ] ||
+              { echo "::error::CDN newest $new is older than the plugin's $cur"; exit 1; }
+
+            branch=agent-$new
+            if [ -n "$(gh pr list --head "$branch" --state all --json number --jq '.[].number')" ]; then
+              echo "PR for $branch already exists (open, merged or rejected), nothing to do"; continue
+            fi
+            curl -fsSL --retry 3 -o /tmp/agent.tgz "$CDN/$new/$(tarball "$new")"
+            sha=$(sha256sum /tmp/agent.tgz | cut -d' ' -f1)
+            git checkout -q -B "$branch" "origin/$BASE"
+            sed -i -E -e "s/^(<!ENTITY $vent +\")[^\"]+/\\1$new/" -e "s/^(<!ENTITY $sent +\")[^\"]+/\\1$sha/" zabbix-agent.plg
+            git diff --stat
+            git commit -qam "Zabbix agent $new"
+            git push -qf origin "$branch"   # bot-owned branch: a run that failed before the PR left it behind
+            gh pr create --base "$BASE" --head "$branch" --reviewer vrx-666 --title "Zabbix agent $new" --body "$(cat <<EOF
           Zabbix published agent $new ([release notes](https://www.zabbix.com/rn/rn$new)).
 
           - SHA256 \`$sha\`, computed here from the CDN download (Zabbix publishes no checksum).
@@ -82,3 +88,4 @@ jobs:
           **Merging releases the plugin** (today's date as its version).
           EOF
           )"
+          done 3<<< "$LINES"

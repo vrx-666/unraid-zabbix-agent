@@ -6,6 +6,9 @@
 <!ENTITY zbxver    "7.0.32">
 <!ENTITY tarball   "zabbix_agent-&zbxver;-linux-3.0-amd64-static.tar.gz">
 <!ENTITY sha256    "10f0b9ab28524ca0d2f9af27d58b701826d75ad8262601185415f918c02e9eec">
+<!ENTITY zbxver8   "8.0.0">
+<!ENTITY tarball8  "zabbix_agent-&zbxver8;-linux-3.0-amd64-static.tar.gz">
+<!ENTITY sha256_8  "04ab735da4897b5dd411b055c4c29f52bb11839c05548fb1982ecdf8d9e8697c">
 <!ENTITY github    "vrx-666/unraid-zabbix-agent">
 <!ENTITY pluginURL "https://github.com/&github;/releases/latest/download/&name;.plg">
 <!ENTITY plgdir    "/boot/config/plugins/&name;">
@@ -24,15 +27,46 @@ See https://github.com/&github;/releases
      so on update the INLINE files below would otherwise stay old. -->
 <FILE Run="/bin/bash">
 <INLINE>
-rm -f $(ls &plgdir;/*.tar.gz 2>/dev/null &#124; grep -v '&tarball;')
+rm -f $(ls &plgdir;/*.tar.gz 2>/dev/null &#124; grep -v -e '&tarball;' -e '&tarball8;')
 rm -rf /etc/zabbix /etc/rc.d/rc.zabbix-agent /usr/local/emhttp/plugins/&name;
 </INLINE>
 </FILE>
 
-<!-- Official static agent from Zabbix, verified by checksum. -->
-<FILE Name="&plgdir;/&tarball;">
-<URL>https://cdn.zabbix.com/zabbix/binaries/stable/7.0/&zbxver;/&tarball;</URL>
-<SHA256>&sha256;</SHA256>
+<!-- The agent versions to choose from: line, version, SHA256 of the official static agent.
+     Read by scripts/install and the settings page; the 7.0 line is the default. -->
+<FILE Name="/usr/local/emhttp/plugins/&name;/agents">
+<INLINE>
+7.0 &zbxver; &sha256;
+8.0 &zbxver8; &sha256_8;
+</INLINE>
+</FILE>
+
+<!-- Install the agent line chosen in the settings (agent.cfg on the flash drive, 7.0 if unset), or the line
+     given as argument: download the official static agent from Zabbix once, check its SHA256, unpack it.
+     The download stays on the flash drive, so a boot needs no network. -->
+<FILE Name="/usr/local/emhttp/plugins/&name;/scripts/install" Mode="0755">
+<INLINE>
+<![CDATA[
+#!/bin/bash
+PLG=/boot/config/plugins/zabbix-agent
+AGENTS=/usr/local/emhttp/plugins/zabbix-agent/agents
+LINE=${1:-$(sed -n 's/^AGENT="\{0,1\}\([0-9.]*\)"\{0,1\}$/\1/p' $PLG/agent.cfg 2>/dev/null)}
+read -r LINE VER SHA < <(grep "^${LINE:-7.0} " $AGENTS || grep "^7.0 " $AGENTS)
+TGZ=zabbix_agent-$VER-linux-3.0-amd64-static.tar.gz
+if ! echo "$SHA  $PLG/$TGZ" | sha256sum -c --status 2>/dev/null; then
+  echo "Downloading Zabbix agent $VER"
+  # Runs at boot too: never hang on a stalled connection (below 100 kB/s for 60 s aborts, then retries).
+  if ! curl -fsSL --retry 3 --connect-timeout 15 --speed-limit 102400 --speed-time 60 -o "$PLG/$TGZ.part" "https://cdn.zabbix.com/zabbix/binaries/stable/$LINE/$VER/$TGZ" ||
+     ! echo "$SHA  $PLG/$TGZ.part" | sha256sum -c --status; then
+    rm -f "$PLG/$TGZ.part"
+    echo "Zabbix agent $VER: download failed or checksum mismatch, nothing installed"
+    exit 1
+  fi
+  mv "$PLG/$TGZ.part" "$PLG/$TGZ"
+fi
+tar -xzf "$PLG/$TGZ" -C /usr/local ./sbin/zabbix_agentd ./bin/zabbix_get ./bin/zabbix_sender
+]]>
+</INLINE>
 </FILE>
 
 <FILE Name="/etc/zabbix/zabbix_agentd.conf">
@@ -58,16 +92,19 @@ Include=/etc/zabbix/keys.conf
 </INLINE>
 </FILE>
 
-<!-- Keys of the "Linux by Zabbix agent" template plus the Unraid ones. Everything else is denied. -->
+<!-- Keys of the "Linux by Zabbix agent" template (7.0 and 8.0) plus the Unraid ones. Everything else is denied. -->
 <FILE Name="/etc/zabbix/keys.conf">
 <INLINE>
 <![CDATA[
 AllowKey=agent.hostname
 AllowKey=agent.ping
+AllowKey=agent.variant
 AllowKey=agent.version
 AllowKey=kernel.maxfiles
 AllowKey=kernel.maxproc
+AllowKey=kernel.openfiles
 AllowKey=net.if.discovery
+AllowKey=net.if.get
 AllowKey=net.if.in[*]
 AllowKey=net.if.out[*]
 AllowKey=proc.num
@@ -141,8 +178,8 @@ esac
 </INLINE>
 </FILE>
 
-<!-- Settings > Network Services > Zabbix Agent. The form edits four keys of the settings file;
-     every other line of it is shown as is under Advanced. -->
+<!-- Settings > Network Services > Zabbix Agent. The form edits four keys of the settings file and the
+     agent version (agent.cfg); every other line of the settings file is shown as is under Advanced. -->
 <FILE Name="/usr/local/emhttp/plugins/&name;/ZabbixAgent.page">
 <INLINE>
 <![CDATA[
@@ -160,6 +197,13 @@ foreach (explode("\n", str_replace(["\r\n","\r"], "\n", @file_get_contents($file
   else $extra[] = $line;
 }
 $extra = trim(implode("\n", $extra));
+$agents = [];
+foreach (file("/usr/local/emhttp/plugins/zabbix-agent/agents", FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $l) {
+  [$line, $ver] = explode(' ', $l);
+  $agents[$line] = $ver;
+}
+$agent = @parse_ini_file("/boot/config/plugins/zabbix-agent/agent.cfg")['AGENT'] ?? '7.0';
+if (!isset($agents[$agent])) $agent = '7.0';
 $running = exec("pgrep -x zabbix_agentd") !== '';
 ?>
 <form markdown="1" method="POST" action="/update.php" target="progressFrame">
@@ -176,7 +220,7 @@ _(Status)_:
 <script>
 function saveConf() {
   var data = {csrf_token: csrf_token};
-  $('#zbx').find('input[type=text],textarea').each(function() { data[this.name] = this.value; });
+  $('#zbx').find('input[type=text],textarea,select').each(function() { data[this.name] = this.value; });
   $.post('/plugins/zabbix-agent/include/save.php', data, function(err) {
     if (err) swal({title: "_(Settings not saved)_", text: $('<pre style="text-align:left">').text(err).prop('outerHTML'), html: true, type: 'error'});
     else location.reload();
@@ -184,6 +228,10 @@ function saveConf() {
 }
 </script>
 <form markdown="1" id="zbx" onsubmit="return false">
+_(Agent version)_:
+: <select name="AgentVersion" style="max-width:500px"><?foreach ($agents as $line => $ver) echo "<option value='$line'".($line === $agent ? " selected" : "").">$ver</option>";?></select>
+  <span>_(Match your Zabbix server: an agent newer than the server does not work.)_</span>
+
 _(Zabbix server)_:
 : <input type="text" name="Server" value="<?=htmlspecialchars($val['Server'])?>" placeholder="zabbix.lan" style="max-width:500px">
 
@@ -203,9 +251,10 @@ _(Advanced)_:
 : <input type="button" value="_(Apply)_" onclick="saveConf()" style="max-width:500px"><input type="button" value="_(Done)_" onclick="done()" style="max-width:500px">
 
 &nbsp;
-: <span>_(Advanced takes any other agent option, one per line)_ (<a href="https://www.zabbix.com/documentation/7.0/en/manual/appendix/config/zabbix_agentd" target="_blank">_(Zabbix documentation)_</a>).<br>
+: <span>_(Advanced takes any other agent option, one per line)_ (<a href="https://www.zabbix.com/documentation/<?=$agent?>/en/manual/appendix/config/zabbix_agentd" target="_blank">_(Zabbix documentation)_</a>).<br>
   _(Only the keys of the Linux template and the Unraid keys are allowed. AllowKey lines added here allow more.)_<br>
-  _(Settings are checked before saving; if they have errors, nothing is saved. Apply restarts the agent.)_</span>
+  _(Settings are checked before saving; if they have errors, nothing is saved. Apply restarts the agent.)_<br>
+  _(A new agent version is downloaded from Zabbix on Apply and kept on the flash drive.)_</span>
 </form>
 ]]>
 </INLINE>
@@ -215,9 +264,19 @@ _(Advanced)_:
 <INLINE>
 <![CDATA[
 <?
-// Called by ZabbixAgent.page: write the settings only if the agent accepts them, then restart it.
-// Prints errors, nothing on success.
+// Called by ZabbixAgent.page: install the chosen agent version, write the settings only if that agent
+// accepts them, then restart it. Prints errors, nothing on success; on error the previous agent stays.
 $file = "/boot/config/plugins/zabbix-agent/zabbix_agentd.conf";
+$cfg = "/boot/config/plugins/zabbix-agent/agent.cfg";
+$install = "/usr/local/emhttp/plugins/zabbix-agent/scripts/install";
+$lines = array_map(fn($l) => explode(' ', $l)[0], file("/usr/local/emhttp/plugins/zabbix-agent/agents", FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES));
+$old = @parse_ini_file($cfg)['AGENT'] ?? '7.0';
+$new = $_POST['AgentVersion'] ?? $old;
+if (!in_array($new, $lines, true)) exit("Unknown agent version: $new");
+if ($new !== $old) {
+  exec("$install ".escapeshellarg($new)." 2>&1", $out, $rc);
+  if ($rc !== 0) exit(implode("\n", $out));
+}
 $keys = ['Server', 'ServerActive', 'Hostname', 'HostMetadata'];
 $extra = trim(str_replace(["\r\n","\r"], "\n", $_POST['extra'] ?? ''));
 if (preg_match('/^\s*('.implode('|', $keys).')\s*=/m', $extra, $m)) exit("Set $m[1] in its field above, not in Advanced.");
@@ -232,11 +291,16 @@ $tmp = tempnam("/tmp", "zabbix");
 $main = tempnam("/tmp", "zabbix");
 file_put_contents($tmp, $text);
 file_put_contents($main, str_replace("Include=$file", "Include=$tmp", file_get_contents("/etc/zabbix/zabbix_agentd.conf")));
+$out = [];
 exec("/usr/local/sbin/zabbix_agentd -T -c ".escapeshellarg($main)." 2>&1", $out, $rc);
 if ($rc === 0) {
   copy($tmp, $file);
+  if ($new !== $old) file_put_contents($cfg, "AGENT=\"$new\"\n");
   exec("/etc/rc.d/rc.zabbix-agent restart");
-} else echo str_replace([$tmp, $main], ["zabbix_agentd.conf", "/etc/zabbix/zabbix_agentd.conf"], implode("\n", $out));
+} else {
+  if ($new !== $old) exec("$install ".escapeshellarg($old));   // put the previous agent back
+  echo str_replace([$tmp, $main], ["zabbix_agentd.conf", "/etc/zabbix/zabbix_agentd.conf"], implode("\n", $out));
+}
 unlink($tmp);
 unlink($main);
 ?>]]>
@@ -255,8 +319,7 @@ exec /etc/rc.d/rc.zabbix-agent "$1" 2>&amp;1
 <FILE Run="/bin/bash">
 <INLINE>
 <![CDATA[
-tar -xzf /boot/config/plugins/zabbix-agent/zabbix_agent-*-static.tar.gz -C /usr/local \
-  ./sbin/zabbix_agentd ./bin/zabbix_get ./bin/zabbix_sender
+/usr/local/emhttp/plugins/zabbix-agent/scripts/install || exit 1
 CONF=/boot/config/plugins/zabbix-agent/zabbix_agentd.conf
 if [ ! -f "$CONF" ]; then
   printf 'Server=127.0.0.1\nHostname=%s\n' "$(hostname)" > "$CONF"
