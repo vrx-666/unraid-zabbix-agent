@@ -3,9 +3,9 @@
 <!ENTITY name      "zabbix-agent">
 <!ENTITY author    "VRX">
 <!ENTITY version   "@VERSION@">
-<!ENTITY zbxver    "7.0.32">
+<!ENTITY zbxver    "7.0.33">
 <!ENTITY tarball   "zabbix_agent-&zbxver;-linux-3.0-amd64-static.tar.gz">
-<!ENTITY sha256    "10f0b9ab28524ca0d2f9af27d58b701826d75ad8262601185415f918c02e9eec">
+<!ENTITY sha256    "c64fbaa6450627fe868f2442b8999879d538b7de89cb9fc1fde275f0c8a156e7">
 <!ENTITY zbxver8   "8.0.0">
 <!ENTITY tarball8  "zabbix_agent-&zbxver8;-linux-3.0-amd64-static.tar.gz">
 <!ENTITY sha256_8  "04ab735da4897b5dd411b055c4c29f52bb11839c05548fb1982ecdf8d9e8697c">
