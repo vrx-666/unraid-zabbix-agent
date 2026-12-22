@@ -5,7 +5,7 @@
 <!ENTITY version   "@VERSION@">
 <!ENTITY zbxver    "7.0.33">
 <!ENTITY tarball   "zabbix_agent-&zbxver;-linux-3.0-amd64-static.tar.gz">
-<!ENTITY sha256    "c64fbaa6450627fe868f2442b8999879d538b7de89cb9fc1fde275f0c8a156e7">
+<!ENTITY sha256    "5418eda37c694d318da55f8140b763fde71f3a9b2779d4d2869a0b81c112237b">
 <!ENTITY zbxver8   "8.0.1">
 <!ENTITY tarball8  "zabbix_agent-&zbxver8;-linux-3.0-amd64-static.tar.gz">
 <!ENTITY sha256_8  "be64a7e70d9d85150f8150e531ac4ea2edea9babb2de336ffed0ad8501b8818d">
