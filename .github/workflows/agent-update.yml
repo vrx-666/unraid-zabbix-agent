@@ -3,6 +3,7 @@ name: Agent update
 # Daily: if cdn.zabbix.com has a newer 7.0.x or 8.0.x static agent than the plugin, open a PR that
 # bumps it (version + SHA256), one per agent line. CI on a PR opened by the bot waits for "Approve and run" in the
 # PR, then shows as normal checks. Merging the PR releases the plugin (release.yml).
+# Also opens an issue when the file of a version the plugin already uses no longer matches its SHA256.
 # Fails (red run, GitHub mails) when no agent can be found at all: a silent watcher looks
 # exactly like "nothing new".
 on:
@@ -63,6 +64,29 @@ jobs:
             done
             [ -n "$new" ] || { echo "::error::No $line.x static agent found at $CDN/ (page format changed?)"; exit 1; }
             echo "Agent $line: plugin $cur, newest on CDN $new"
+
+            # Zabbix can rebuild a published version under the same name (7.0.33, 2026-12-22): the plugin then refuses
+            # the download. One issue per replaced file; never fixed here, a person compares the files first.
+            want=$(sed -nE "s/^<!ENTITY $sent +\"([^\"]+)\">.*/\\1/p" zabbix-agent.plg)
+            [ -n "$want" ] || { echo "::error::$sent not found in zabbix-agent.plg"; exit 1; }
+            curl -fsSL --retry 3 -o /tmp/current.tgz "$CDN/$cur/$(tarball "$cur")"
+            got=$(sha256sum /tmp/current.tgz | cut -d' ' -f1)
+            if [ "$got" != "$want" ]; then
+              echo "::warning::Agent $cur on the CDN has SHA256 $got, the plugin expects $want"
+              title="Zabbix replaced the agent $cur file (${got:0:8}): installs fail"
+              titles=$(gh issue list --state all --limit 200 --json title --jq '.[].title')
+              if ! grep -Fxq "$title" <<< "$titles"; then
+                gh issue create --assignee vrx-666 --title "$title" --body "$CDN/$cur/$(tarball "$cur") changed under the same name.
+
+          - expected by the plugin: \`$want\`
+          - on the CDN now: \`$got\`
+
+          New installs and updates with agent $line fail until \`$sent\` in \`zabbix-agent.plg\` is corrected and released.
+          Compare the new file with the old one before accepting it: the agent runs as root."
+                echo "Opened issue: $title"
+              fi
+            fi
+
             [ "$new" != "$cur" ] || continue
             [ "$(printf '%s\n' "$cur" "$new" | sort -V | tail -1)" = "$new" ] ||
               { echo "::error::CDN newest $new is older than the plugin's $cur"; exit 1; }
